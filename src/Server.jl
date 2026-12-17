@@ -261,13 +261,13 @@ arguments to Pluto `Options` when starting its own Pluto session (default `true`
 — see the warning in [`serve`](@ref) before setting it to `false`. Ignored in
 proxy mode, which uses the running `serve()` session's own configuration.
 
-**If a `PlutoMCP.serve()` bridge is already running at `mcp_port`**, this
-function proxies all MCP calls through it — so tool calls reach the live Pluto
-session that `serve()` owns, including any notebooks you have open in your
-browser.
+**While a `PlutoMCP.serve()` bridge is running at `mcp_port`**, this function
+proxies tool calls through it — so they reach the live Pluto session that
+`serve()` owns, including any notebooks you have open in your browser. The
+bridge is checked on every tool call, so `serve()` may start after `connect()`.
 
-**If no bridge is running**, it falls back to standalone mode: Pluto is started
-lazily on the first `tools/call`.
+**While no bridge is running**, it falls back to standalone mode: Pluto is
+started lazily on the first such `tools/call`.
 
 ## Recommended workflow
 
@@ -293,62 +293,26 @@ lazily on the first `tools/call`.
 ```
 """
 function connect(; pluto_port=1234, mcp_port=2346, require_secret_for_access=true, pluto_kwargs...)
-    # Check if a PlutoMCP HTTP bridge is already running.
-    bridge_running = try
-        resp = HTTP.get("http://127.0.0.1:$mcp_port/health";
-                        readtimeout=2, connect_timeout=1)
-        resp.status == 200
+    _run_stdio(stdin, stdout; pluto_port, mcp_port, require_secret_for_access, pluto_kwargs...)
+end
+
+function _bridge_running(mcp_port::Int)
+    try
+        HTTP.get("http://127.0.0.1:$mcp_port/health"; readtimeout=2, connect_timeout=1).status == 200
     catch
         false
     end
-
-    if bridge_running
-        @info "PlutoMCP: bridge detected at :$mcp_port — proxying stdio through it"
-        _run_stdio_proxy(mcp_port)
-    else
-        _run_standalone_stdio(pluto_port; require_secret_for_access, pluto_kwargs...)
-    end
 end
 
-# ---------------------------------------------------------------------------
-# Proxy mode: forward stdio MCP calls to an existing HTTP bridge via /call
-# ---------------------------------------------------------------------------
-
-function _run_stdio_proxy(mcp_port::Int)
-    while !eof(stdin)
-        msg = _read_message(stdin)
-        msg === nothing && break
-
-        id = get(msg, "id", nothing)
-        # Notifications (no id) require no response
-        id === nothing && continue
-
-        resp = try
-            r = HTTP.post(
-                "http://127.0.0.1:$mcp_port/call";
-                body    = JSON.json(msg),
-                headers = ["Content-Type" => "application/json"],
-                readtimeout = 120,
-            )
-            JSON.parse(String(r.body), Dict{String,Any})
-        catch e
-            _err(id, -32603, "Bridge proxy error: $(sprint(showerror, e))")
-        end
-
-        _write_message(stdout, resp)
-    end
-end
-
-# ---------------------------------------------------------------------------
-# Standalone mode: lazily start own Pluto on first tools/call
-# ---------------------------------------------------------------------------
-
-function _run_standalone_stdio(pluto_port::Int; require_secret_for_access=true, pluto_kwargs...)
+# The bridge is looked up on every tool call, not once at startup: the client usually
+# starts this process before the user runs serve(), and the bridge may come and go
+function _run_stdio(io_in::IO, io_out::IO; pluto_port=1234, mcp_port=2346,
+                    require_secret_for_access=true, pluto_kwargs...)
     pluto_session = Ref{Any}(nothing)
 
     function _get_session()
         if pluto_session[] === nothing
-            @info "PlutoMCP: first tool call — starting Pluto…"
+            @info "PlutoMCP: no bridge at :$mcp_port — starting own Pluto…"
             opts = Pluto.Configuration.from_flat_kwargs(;
                 port                      = pluto_port,
                 launch_browser            = false,
@@ -367,8 +331,8 @@ function _run_standalone_stdio(pluto_port::Int; require_secret_for_access=true, 
         pluto_session[]
     end
 
-    while !eof(stdin)
-        msg = _read_message(stdin)
+    while !eof(io_in)
+        msg = _read_message(io_in)
         msg === nothing && break
 
         method = get(msg, "method", "")
@@ -377,9 +341,26 @@ function _run_standalone_stdio(pluto_port::Int; require_secret_for_access=true, 
         # Notifications (no id) require no response
         id === nothing && continue
 
-        sess = method == "tools/call" ? _get_session() : nothing
-        resp = _dispatch_mcp(sess, msg)
+        resp = if method == "tools/call" && _bridge_running(mcp_port)
+            _proxy_call(mcp_port, msg)
+        else
+            _dispatch_mcp(method == "tools/call" ? _get_session() : nothing, msg)
+        end
         resp === nothing && continue
-        _write_message(stdout, resp)
+        _write_message(io_out, resp)
+    end
+end
+
+function _proxy_call(mcp_port::Int, msg::Dict{String,Any})
+    try
+        r = HTTP.post(
+            "http://127.0.0.1:$mcp_port/call";
+            body    = JSON.json(msg),
+            headers = ["Content-Type" => "application/json"],
+            readtimeout = 120,
+        )
+        JSON.parse(String(r.body), Dict{String,Any})
+    catch e
+        _err(get(msg, "id", nothing), -32603, "Bridge proxy error: $(sprint(showerror, e))")
     end
 end

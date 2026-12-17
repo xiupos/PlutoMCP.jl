@@ -304,4 +304,42 @@ end
         try; schedule(pluto_task, InterruptException(); error=true); catch; end
     end
 
+
+    @testset "connect: bridge found per tool call" begin
+        # Regression: the bridge was looked up once at startup, so a serve() started
+        # after the MCP client stayed invisible until the client restarted
+        port = 23000 + rand(0:999)
+        msg(id, method; params=Dict()) = Dict("jsonrpc" => "2.0", "id" => id, "method" => method, "params" => params)
+        call = msg(2, "tools/call"; params=Dict("name" => "list_notebooks", "arguments" => Dict()))
+
+        run_stdio(msgs) = begin
+            buf_in, buf_out = IOBuffer(), IOBuffer()
+            foreach(m -> write_msg(buf_in, m), msgs)
+            seekstart(buf_in)
+            PlutoMCP._run_stdio(buf_in, buf_out; mcp_port=port)
+            seekstart(buf_out)
+            [PlutoMCP.JSON.parse(l, Dict{String,Any}) for l in eachline(buf_out)]
+        end
+
+        # No bridge: answered locally without starting Pluto
+        @test !PlutoMCP._bridge_running(port)
+        @test run_stdio([msg(1, "tools/list")])[1]["result"]["tools"] isa Vector
+
+        # Bridge appears later: the same kind of call is proxied to it
+        server = PlutoMCP.HTTP.serve!("127.0.0.1", port) do req
+            req.target == "/health" && return PlutoMCP.HTTP.Response(200, "ok")
+            id = PlutoMCP.JSON.parse(String(req.body), Dict{String,Any})["id"]
+            PlutoMCP.HTTP.Response(200, PlutoMCP.JSON.json(Dict("jsonrpc" => "2.0", "id" => id,
+                "result" => Dict("content" => [Dict("type" => "text", "text" => "from bridge")]))))
+        end
+        try
+            @test PlutoMCP._bridge_running(port)
+            resp = run_stdio([call])[1]
+            @test resp["id"] == 2
+            @test resp["result"]["content"][1]["text"] == "from bridge"
+        finally
+            close(server)
+        end
+    end
+
 end

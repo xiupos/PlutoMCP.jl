@@ -79,11 +79,12 @@ It has no `url` field, so this is the way to wire up Claude Desktop:
 }
 ```
 
-`connect()` automatically detects whether a `PlutoMCP.serve()` bridge is running:
+`connect()` checks for a `PlutoMCP.serve()` bridge on every tool call, so `serve()` may start
+before or after Claude Desktop:
 
-- **Bridge running** (recommended): proxies all tool calls through the bridge, so Claude sees the
+- **Bridge running** (recommended): proxies the tool call through the bridge, so Claude sees the
   live Pluto session and any notebooks you have open in your browser.
-- **No bridge**: starts its own isolated Pluto session lazily on the first tool call.
+- **No bridge**: starts its own isolated Pluto session lazily on the first such tool call.
 
 > **Startup cost.** Claude Desktop launches this process every time it starts, and it must load
 > Julia and Pluto before it can answer the MCP handshake — roughly **13 s**, and about **800 MB**
@@ -276,7 +277,7 @@ The MCP transport is **HTTP/SSE** (Server-Sent Events). The bridge exposes three
 | `POST /message?sessionId=...` | Receives JSON-RPC 2.0 requests |
 | `GET /health` | Returns `ok` (used by `connect()` to probe the bridge) |
 
-The `connect()` stdio server reads and writes newline-delimited JSON-RPC 2.0 on stdin/stdout, dispatching MCP calls directly without going through the HTTP/SSE bridge. It starts its own Pluto *session* lazily on first tool call — but `using PlutoMCP` loads Pluto at import, so the process still takes ~13 s to answer the initial handshake and holds ~800 MB while idle. When a `serve()` bridge is already running, `connect()` proxies to it instead of starting a second session.
+The `connect()` stdio server reads and writes newline-delimited JSON-RPC 2.0 on stdin/stdout, dispatching MCP calls directly without going through the HTTP/SSE bridge. It starts its own Pluto *session* lazily on first tool call — but `using PlutoMCP` loads Pluto at import, so the process still takes ~13 s to answer the initial handshake and holds ~800 MB while idle. While a `serve()` bridge is running, `connect()` proxies tool calls to it instead of using its own session.
 
 ---
 
