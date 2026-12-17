@@ -161,9 +161,12 @@ end
 
 """
     serve(; pluto_port=1234, mcp_port=2346, notebook=nothing, launch_browser=true,
-           require_secret_for_access=true)
+           require_secret_for_access=true, pluto_kwargs...)
 
 Start a Pluto server and expose it via an MCP HTTP/SSE interface.
+
+Other keyword arguments go to Pluto `Options` as in `Pluto.run`, for example
+`auto_reload_from_file=true`.
 
 Forwards `require_secret_for_access` to Pluto `Options` (default `true`). Pass `false`
 to serve `http://localhost:PORT/` without a `?secret=` URL.
@@ -217,11 +220,13 @@ function serve(;
     notebook=nothing,
     launch_browser=true,
     require_secret_for_access=true,
+    pluto_kwargs...,
 )
-    opts = Pluto.Configuration.from_flat_kwargs(
+    opts = Pluto.Configuration.from_flat_kwargs(;
         port                      = pluto_port,
         launch_browser            = launch_browser,
         require_secret_for_access = require_secret_for_access,
+        pluto_kwargs...,
     )
     pluto_session = Pluto.ServerSession(; options = opts)
     if notebook !== nothing
@@ -247,13 +252,14 @@ end
 # ---------------------------------------------------------------------------
 
 """
-    connect(; pluto_port=1234, mcp_port=2346, require_secret_for_access=true)
+    connect(; pluto_port=1234, mcp_port=2346, require_secret_for_access=true,
+             pluto_kwargs...)
 
 Self-contained stdio MCP server for clients that require a stdio subprocess
-(e.g. Claude Desktop). Forwards `require_secret_for_access` when starting its
-own Pluto session (default `true`) — see the warning in [`serve`](@ref) before
-setting it to `false`. Ignored in proxy mode, which uses the running `serve()`
-session's own configuration.
+(e.g. Claude Desktop). Forwards `require_secret_for_access` and other keyword
+arguments to Pluto `Options` when starting its own Pluto session (default `true`)
+— see the warning in [`serve`](@ref) before setting it to `false`. Ignored in
+proxy mode, which uses the running `serve()` session's own configuration.
 
 **If a `PlutoMCP.serve()` bridge is already running at `mcp_port`**, this
 function proxies all MCP calls through it — so tool calls reach the live Pluto
@@ -286,7 +292,7 @@ lazily on the first `tools/call`.
 }
 ```
 """
-function connect(; pluto_port=1234, mcp_port=2346, require_secret_for_access=true)
+function connect(; pluto_port=1234, mcp_port=2346, require_secret_for_access=true, pluto_kwargs...)
     # Check if a PlutoMCP HTTP bridge is already running.
     bridge_running = try
         resp = HTTP.get("http://127.0.0.1:$mcp_port/health";
@@ -300,7 +306,7 @@ function connect(; pluto_port=1234, mcp_port=2346, require_secret_for_access=tru
         @info "PlutoMCP: bridge detected at :$mcp_port — proxying stdio through it"
         _run_stdio_proxy(mcp_port)
     else
-        _run_standalone_stdio(pluto_port; require_secret_for_access)
+        _run_standalone_stdio(pluto_port; require_secret_for_access, pluto_kwargs...)
     end
 end
 
@@ -337,16 +343,17 @@ end
 # Standalone mode: lazily start own Pluto on first tools/call
 # ---------------------------------------------------------------------------
 
-function _run_standalone_stdio(pluto_port::Int; require_secret_for_access=true)
+function _run_standalone_stdio(pluto_port::Int; require_secret_for_access=true, pluto_kwargs...)
     pluto_session = Ref{Any}(nothing)
 
     function _get_session()
         if pluto_session[] === nothing
             @info "PlutoMCP: first tool call — starting Pluto…"
-            opts = Pluto.Configuration.from_flat_kwargs(
+            opts = Pluto.Configuration.from_flat_kwargs(;
                 port                      = pluto_port,
                 launch_browser            = false,
                 require_secret_for_access = require_secret_for_access,
+                pluto_kwargs...,
             )
             sess = Pluto.ServerSession(; options = opts)
             @async try

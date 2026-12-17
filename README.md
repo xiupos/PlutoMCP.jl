@@ -46,6 +46,7 @@ PlutoMCP.serve()                              # Pluto on :1234, MCP bridge on :2
 PlutoMCP.serve(pluto_port=4321)              # custom Pluto port
 PlutoMCP.serve(notebook="my_nb.jl")         # open a notebook on start
 PlutoMCP.serve(pluto_port=1234, mcp_port=3000)  # custom MCP port
+PlutoMCP.serve(auto_reload_from_file=true)  # other keywords go to Pluto, as in Pluto.run
 ```
 
 `serve()` starts Pluto in the background and blocks, running the MCP HTTP/SSE server. Open the printed Pluto URL in your browser as usual. **Any notebooks you open in the browser are immediately visible to Claude.**
